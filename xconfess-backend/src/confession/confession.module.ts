@@ -8,12 +8,16 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ConfessionController } from './confession.controller';
+import { ConfessionLabelController } from './confession-label.controller';
 import { ConfessionService } from './confession.service';
+import { ConfessionLabelService } from './confession-label.service';
 import { AnonymousConfession } from './entities/confession.entity';
 import { Tag } from './entities/tag.entity';
 import { ConfessionTag } from './entities/confession-tag.entity';
 import { ConfessionIdempotencyRecord } from './entities/confession-idempotency-record.entity';
 import { PublicationOutboxEvent } from './outbox/entities/publication-outbox-event.entity';
+import { ConfessionLabel } from './entities/confession-label.entity';
+import { ConfessionLabelAssignment } from './entities/confession-label-assignment.entity';
 import { PublicationOutboxService } from './outbox/publication-outbox.service';
 import { AnonymousConfessionRepository } from './repository/confession.repository';
 import { ConfessionViewCacheService } from './confession-view-cache.service';
@@ -93,6 +97,7 @@ class MockRedis {
   controllers: [ConfessionController, TopicSubscriptionController],
   providers: [
     ConfessionService,
+    ConfessionLabelService,
     AnonymousConfessionRepository,
     ConfessionViewCacheService,
     TagService,
@@ -108,6 +113,7 @@ class MockRedis {
   exports: [
     AnonymousConfessionRepository,
     ConfessionService,
+    ConfessionLabelService,
     ConfessionSchedulerService,
     ConfessionIdempotencyService,
     PublicationOutboxService,
