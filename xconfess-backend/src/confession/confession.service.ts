@@ -14,6 +14,7 @@ import {
   CursorPaginatedResponseDto,
 } from '../common/pagination';
 import { Brackets } from 'typeorm';
+import { validateSearchCost } from './search-cost';
 import { AnonymousConfessionRepository } from './repository/confession.repository';
 import { CreateConfessionDto } from './dto/create-confession.dto';
 import { GetConfessionsByTagDto } from './dto/get-confessions-by-tag.dto';
@@ -867,6 +868,13 @@ export class ConfessionService {
   async search(dto: SearchConfessionDto) {
     if (!dto.q.trim())
       throw new BadRequestException('Search term cannot be empty');
+
+    // Validate search cost before database execution
+    const maxCost = this.configService.get('app.searchMaxCostPerRequest', 100);
+    if (maxCost > 0) {
+      validateSearchCost(dto, { maxCostPerRequest: maxCost });
+    }
+
     const limit =
       typeof dto.limit === 'number' ? dto.limit : Number(dto.limit) || 10;
     const sampled = this.shouldSampleSearch();
@@ -913,6 +921,13 @@ export class ConfessionService {
   async fullTextSearch(dto: SearchConfessionDto) {
     if (!dto.q.trim())
       throw new BadRequestException('Search term cannot be empty');
+
+    // Validate search cost before database execution
+    const maxCost = this.configService.get('app.searchMaxCostPerRequest', 100);
+    if (maxCost > 0) {
+      validateSearchCost(dto, { maxCostPerRequest: maxCost });
+    }
+
     const limit =
       typeof dto.limit === 'number' ? dto.limit : Number(dto.limit) || 10;
     const sampled = this.shouldSampleSearch();
