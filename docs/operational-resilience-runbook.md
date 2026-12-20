@@ -6,11 +6,11 @@ Covers issues #96, #97, #98, #99, and #100.
 
 ## Table of Contents
 
-1. [Dependency Outage Behavior (#96)](#dependency-outage-behavior)
-2. [Alert Deduplication and Ownership (#97)](#alert-deduplication-and-ownership)
-3. [Backup Restore Verification (#98)](#backup-restore-verification)
-4. [Chaos Experiments (#99)](#chaos-experiments)
-5. [Abuse-Resistant Rate Limits (#100)](#abuse-resistant-rate-limits)
+1. [Dependency Outage Behavior (#96)](#1-dependency-outage-behavior-96)
+2. [Alert Deduplication and Ownership (#97)](#2-alert-deduplication-and-ownership-97)
+3. [Backup Restore Verification (#98)](#3-backup-restore-verification-98)
+4. [Chaos Experiments (#99)](#4-chaos-experiments-99)
+5. [Abuse-Resistant Rate Limits (#100)](#5-abuse-resistant-rate-limits-100)
 
 ---
 

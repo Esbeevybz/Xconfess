@@ -12,6 +12,8 @@
     "env:bootstrap": "node scripts/bootstrap-env.js",
     "dev:check": "node scripts/check-local-services.js",
     "dev:services": "node scripts/check-docker.js && docker compose up -d postgres redis",
+    "demo:reset": "node scripts/reset-local-demo.js",
+    "demo:reset:test": "node --test scripts/__tests__/reset-local-demo.test.js",
     "dev:backend": "npm run dev:check && npm run dev --workspace=xconfess-backend",
     "dev:frontend": "npm run dev --workspace=xconfess-frontend",
     "backend:build": "npm run build --workspace=xconfess-backend",
@@ -121,6 +123,9 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.9.1",
-    "@cyclonedx/spdx": "^1.11.0
-
-/* … truncated 91 chars — edit only what you need near the top … */
+    "@cyclonedx/spdx": "^1.11.0",
+    "@playwright/test": "^1.44.0",
+    "eslint": "^8.57.0",
+    "jest": "^29.7.0"
+  }
+}

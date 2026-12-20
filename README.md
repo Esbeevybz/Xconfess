@@ -179,6 +179,18 @@ The seed script is idempotent — re-running it will not duplicate data. It crea
 
 Stellar anchoring is stubbed when `STELLAR_FEATURES_ENABLED=false` (default).
 
+To clear all local demo data (PostgreSQL, Redis, and Compose volumes), use the
+development-only reset command with its explicit data-loss flag:
+
+```bash
+npm run demo:reset -- --confirm-data-loss
+```
+
+Without `--confirm-data-loss` the command refuses and makes no changes. It also
+refuses non-development environments and any configuration that points
+Postgres or Redis away from the local Compose services. Re-run
+`npm run dev:services` and `npm run seed` after the reset.
+
 ### 5. Boot the full stack
 
 > **Environment safety:** Never commit `.env` or `.env.local` files. Only commit the `.env.example` templates. When sharing logs or asking for help in issues and PRs, redact all secrets, tokens, and private keys before pasting.
