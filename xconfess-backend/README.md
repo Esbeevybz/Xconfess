@@ -318,7 +318,7 @@ Configuration environment variables:
 
 ## Health Checks
 
-See [HEALTH_CHECK_DOCUMENTATION.md](./HEALTH_CHECK_DOCUMENTATION.md) for full details.
+See [HEALTH_CHECK_DOCUMENTATION.md](./src/health/HEALTH_CHECK_DOCUMENTATION.md) for full details.
 
 | Endpoint | Use for |
 |---|---|

@@ -1314,7 +1314,7 @@ orders against this reference. Keep this section aligned with
 
 ## References
 
-- [Soroban Documentation](https://soroban.stellar.org/docs)
+- [Soroban Documentation](https://developers.stellar.org/docs/)
 - [xConfess Project README](../README.md)
 - [Contract Deployment Guide](./SOROBAN_SETUP.md)
 - [Release Runbook](./contract-release-and-upgrade-runbook.md)
