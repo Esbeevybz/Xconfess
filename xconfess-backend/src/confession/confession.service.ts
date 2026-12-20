@@ -13,8 +13,7 @@ import {
   encodeCursor,
   CursorPaginatedResponseDto,
 } from '../common/pagination';
-import { Brackets } from 'typeorm';
-import { validateSearchCost } from './search-cost';
+import { Brackets, Not, Raw } from 'typeorm';
 import { AnonymousConfessionRepository } from './repository/confession.repository';
 import { CreateConfessionDto } from './dto/create-confession.dto';
 import { GetConfessionsByTagDto } from './dto/get-confessions-by-tag.dto';
@@ -157,6 +156,7 @@ export class ConfessionService {
         gender: dto.gender ?? null,
         tags: dto.tags ?? null,
         stellarTxHash: dto.stellarTxHash ?? null,
+        expiry: dto.expiry ?? 'never',
       });
 
       const idempotencyResult = await this.idempotencyService.check(
@@ -194,6 +194,18 @@ export class ConfessionService {
 
     // No idempotency key – run creation directly (legacy / optional path).
     return this.executeCreate(dto, msg, manager, walletAddress);
+  }
+
+  private getExpiryDate(
+    expiry: 'never' | '24h' | '7d' | '30d',
+  ): Date | null {
+    const durationMs: Record<'24h' | '7d' | '30d', number> = {
+      '24h': 24 * 60 * 60 * 1000,
+      '7d': 7 * 24 * 60 * 60 * 1000,
+      '30d': 30 * 24 * 60 * 60 * 1000,
+    };
+    if (expiry === 'never') return null;
+    return new Date(Date.now() + durationMs[expiry]);
   }
 
   /**
@@ -268,6 +280,8 @@ export class ConfessionService {
         seriesHandle: dto.seriesHandle
           ? dto.seriesHandle.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 64)
           : null,
+        expiryPolicy: dto.expiry ?? 'never',
+        expiresAt: this.getExpiryDate(dto.expiry ?? 'never'),
         ...stellarData,
         ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
       });
@@ -462,6 +476,11 @@ export class ConfessionService {
       .leftJoin('userLinks.user', 'linked_user')
       .andWhere('confession.isDeleted = false')
       .andWhere('confession.isHidden = false')
+      .andWhere("confession.status != 'expired'")
+      .andWhere(
+        '(confession.expiresAt IS NULL OR confession.expiresAt > :now)',
+        { now: new Date() },
+      )
       .andWhere('confession.moderationStatus IN (:...statuses)', {
         statuses: [ModerationStatus.APPROVED, ModerationStatus.PENDING],
       })
@@ -1011,7 +1030,17 @@ export class ConfessionService {
       throw new BadRequestException('Invalid share token');
     }
     const confession = await this.confessionRepo.findOne({
-      where: { shareToken: token, shareRevoked: false, isDeleted: false, isHidden: false },
+      where: {
+        shareToken: token,
+        shareRevoked: false,
+        isDeleted: false,
+        isHidden: false,
+        status: Not('expired'),
+        expiresAt: Raw(
+          (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+          { now: new Date() },
+        ),
+      },
     });
     if (!confession) throw new NotFoundException('Share link not found or revoked');
     return {
@@ -1026,7 +1055,16 @@ export class ConfessionService {
     const normalized = handle.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 64);
     if (!normalized) throw new BadRequestException('Invalid series handle');
     const confessions = await this.confessionRepo.find({
-      where: { seriesHandle: normalized, isDeleted: false, isHidden: false },
+      where: {
+        seriesHandle: normalized,
+        isDeleted: false,
+        isHidden: false,
+        status: Not('expired'),
+        expiresAt: Raw(
+          (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+          { now: new Date() },
+        ),
+      },
       order: { created_at: 'ASC' },
     });
     return confessions.map((confession) => ({
@@ -1065,7 +1103,16 @@ export class ConfessionService {
     }
 
     const conf = await this.confessionRepo.findOne({
-      where: { id, isDeleted: false, isHidden: false },
+      where: {
+        id,
+        isDeleted: false,
+        isHidden: false,
+        status: Not('expired'),
+        expiresAt: Raw(
+          (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+          { now: new Date() },
+        ),
+      },
       relations: [
         'anonymousUser',
         'anonymousUser.userLinks',
@@ -1390,7 +1437,14 @@ export class ConfessionService {
   async findAll(): Promise<ConfessionResponseDto[]> {
     try {
       const confessions = await this.confessionRepo.find({
-        where: { isDeleted: false },
+        where: {
+          isDeleted: false,
+          status: Not('expired'),
+          expiresAt: Raw(
+            (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+            { now: new Date() },
+          ),
+        },
         order: { created_at: 'DESC' },
       });
 
@@ -1409,7 +1463,15 @@ export class ConfessionService {
   async findOne(id: string): Promise<ConfessionResponseDto> {
     try {
       const confession = await this.confessionRepo.findOne({
-        where: { id, isDeleted: false },
+        where: {
+          id,
+          isDeleted: false,
+          status: Not('expired'),
+          expiresAt: Raw(
+            (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+            { now: new Date() },
+          ),
+        },
       });
 
       if (!confession) {
