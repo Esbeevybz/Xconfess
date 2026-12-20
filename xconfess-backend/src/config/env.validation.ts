@@ -667,6 +667,19 @@ export const envValidationSchema = Joi.object({
       'number.max':
         'REQUEST_MAX_NESTING_DEPTH must not exceed 32 levels of nesting.',
     }),
+
+  // ── Search cost budgeting (prevents pathological queries) ──────────────────
+  SEARCH_MAX_COST_PER_REQUEST: Joi.number()
+    .integer()
+    .min(0)
+    .max(10000)
+    .default(100)
+    .messages({
+      'number.min':
+        'SEARCH_MAX_COST_PER_REQUEST must be at least 0 (0 disables enforcement).',
+      'number.max':
+        'SEARCH_MAX_COST_PER_REQUEST must not exceed 10000 (prevents unreasonable limits).',
+    }),
 }).options({ allowUnknown: true, abortEarly: false });
 
 const SECRET_ENV_NAME = /(secret|password|token|key|credential|private)/i;
