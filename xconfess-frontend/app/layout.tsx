@@ -13,9 +13,11 @@ import { HelpButton } from "@/app/components/onboarding/HelpButton";
 import { NetworkBanner } from "@/app/components/common/NetworkBanner";
 import { WebSocketIndicator } from "@/app/components/common/WebSocketIndicator";
 import { NetworkStatusProvider } from "@/app/lib/providers/NetworkStatusProvider";
+import { MaintenanceModeProvider } from "@/app/components/common/MaintenanceModeProvider";
 import ShortcutsProvider from "@/app/components/common/ShortcutsProvider";
 import { WalletProvider } from "@/lib/providers/WalletProvider";
 import { I18nProvider } from "./lib/i18n";
+import RouteAnnouncer from "./components/common/RouteAnnouncer";
 
 export const metadata: Metadata = {
   title: "xConfess - Anonymous Confessions",
@@ -88,6 +90,7 @@ export default function RootLayout({
           }}
         />
         <ErrorBoundary>
+          <MaintenanceModeProvider>
           <I18nProvider>
             <ThemeProvider>
               <AuthProvider>
@@ -98,6 +101,7 @@ export default function RootLayout({
                       <ShortcutsProvider>
                       <NetworkBanner />
                       <WebSocketIndicator />
+                      <RouteAnnouncer />
                       {children}
 
                       </ShortcutsProvider>
@@ -112,6 +116,7 @@ export default function RootLayout({
               </AuthProvider>
             </ThemeProvider>
           </I18nProvider>
+          </MaintenanceModeProvider>
         </ErrorBoundary>
       </body>
     </html>

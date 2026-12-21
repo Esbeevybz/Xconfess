@@ -12,6 +12,33 @@ All admin endpoints require:
 
 ### Reports
 
+#### Report queue claims
+
+Moderators with the moderation capability and a valid queue access grant must
+claim a report before resolving, dismissing, or bulk-resolving it. Claims are
+serialized per report and expire after 5 minutes. `POST
+/api/admin/moderation/report-queue/:id/claim` returns an opaque `claimToken`
+and `expiresAt`; an active claim by the same reviewer is returned unchanged,
+while another reviewer receives `409 Conflict`. Once expired, another
+reviewer can claim the report and the previous token is no longer valid.
+
+Renew an active claim with `POST
+/api/admin/moderation/report-queue/:id/claim/renew` and
+`{"claimToken":"..."}`. Renewal extends the lease by up to 5 minutes, but
+never beyond 15 minutes from the original claim time. Expired claims cannot be
+renewed.
+
+Release a claim with `POST
+/api/admin/moderation/report-queue/:id/claim/release` and
+`{"claimToken":"..."}`. Only the reviewer holding the matching token can
+release it; a stale token cannot release a replacement claim. Keep the token
+private: it is not included in report list or detail responses.
+
+Include `claimToken` in the body of per-report resolve/dismiss requests. For
+bulk resolve, include a `claimTokens` object keyed by report ID; reports
+without an active claim owned by the caller are skipped. A stale or expired
+token cannot commit a decision.
+
 #### GET /api/admin/reports
 List all reports with filtering options.
 
@@ -55,7 +82,8 @@ Resolve a report.
 **Body:**
 ```json
 {
-  "resolutionNotes": "Optional notes about the resolution"
+  "resolutionNotes": "Optional notes about the resolution",
+  "claimToken": "token returned when claiming this report"
 }
 ```
 
@@ -65,7 +93,8 @@ Dismiss a report.
 **Body:**
 ```json
 {
-  "resolutionNotes": "Optional notes about why it was dismissed"
+  "resolutionNotes": "Optional notes about why it was dismissed",
+  "claimToken": "token returned when claiming this report"
 }
 ```
 
@@ -76,9 +105,80 @@ Resolve multiple reports at once.
 ```json
 {
   "reportIds": ["uuid1", "uuid2", ...],
+  "claims": [
+    { "reportId": "uuid1", "claimToken": "claim-token-for-uuid1" },
+    { "reportId": "uuid2", "claimToken": "claim-token-for-uuid2" }
+  ],
   "notes": "Optional notes"
 }
 ```
+
+#### POST /api/admin/reports/bulk-resolve/preview
+Preview a bulk-resolve without applying any changes. Returns the exact target set and
+per-report consequence. The `previewId` expires in 10 minutes and must be passed to the
+commit endpoint. Requires the same `CAPABILITY_MODERATE_CONTENT` capability and an active
+moderation access grant.
+
+**Body:**
+```json
+{
+  "reportIds": ["uuid1", "uuid2"],
+  "notes": "Optional notes (stored and applied at commit time)"
+}
+```
+
+**Response (201):**
+```json
+{
+  "previewId": "uuid",
+  "expiresAt": "2024-01-01T00:10:00Z",
+  "total": 2,
+  "eligible": 1,
+  "records": [
+    {
+      "reportId": "uuid1",
+      "confessionId": "uuid",
+      "type": "spam",
+      "currentStatus": "pending",
+      "wouldResolve": true
+    },
+    {
+      "reportId": "uuid2",
+      "confessionId": "uuid",
+      "type": "harassment",
+      "currentStatus": "resolved",
+      "wouldResolve": false
+    }
+  ]
+}
+```
+
+**Error responses:**
+- `404` — one or more report IDs were not found
+- `403` — caller lacks capability or an active access grant
+
+#### POST /api/admin/reports/bulk-resolve/:previewId/commit
+Apply a pending, unexpired preview. Each report must be in exactly the same state as
+when the preview was created; any interim change causes a `409`. One audit-log entry
+per report is written, tied to the preview run ID.
+
+**Response (200):**
+```json
+{
+  "previewId": "uuid",
+  "status": "committed",
+  "applied": 1,
+  "outcomes": [
+    { "reportId": "uuid1", "outcome": "resolved" },
+    { "reportId": "uuid2", "outcome": "skipped" }
+  ]
+}
+```
+
+**Error responses:**
+- `404` — preview not found (or belongs to a different moderator)
+- `409` — preview is no longer pending, or a report changed after preview
+- `410` — preview has expired
 
 ### Confessions
 

@@ -18,12 +18,25 @@ jest.mock('@/app/components/common/Toast', () => ({
 
 jest.mock('@/app/lib/api/admin', () => ({
   adminApi: {
+    claimReport: jest.fn(),
     resolveReport: jest.fn(),
     dismissReport: jest.fn(),
     requestConfessionDeletion: jest.fn(),
     hideConfession: jest.fn(),
     getAuditLogs: jest.fn().mockResolvedValue({ logs: [] }),
   },
+}));
+
+jest.mock('@/app/hooks/useStepUp', () => ({
+  useStepUp: () => ({
+    isModalOpen: false,
+    requestStepUp: (onVerified: (token: string) => void) =>
+      onVerified('step-up-token'),
+    verify: jest.fn(),
+    cancel: jest.fn(),
+    error: null,
+    isVerifying: false,
+  }),
 }));
 
 jest.mock('@/app/components/admin/ReportModerationTimeline', () => ({
@@ -77,6 +90,11 @@ function renderDetail(props: Partial<React.ComponentProps<typeof ReportDetail>> 
 beforeEach(() => {
   jest.clearAllMocks();
   (adminApi.getAuditLogs as jest.Mock).mockResolvedValue({ logs: [] });
+  (adminApi.claimReport as jest.Mock).mockResolvedValue({
+    reportId: mockReport.id,
+    claimToken: '5c46b470-d8bd-498f-ab64-7e918ecb6068',
+    expiresAt: '2026-12-21T16:40:00.000Z',
+  });
 });
 
 describe('ReportDetail — confession content states', () => {
@@ -195,6 +213,12 @@ describe('ReportDetail — resolve flow', () => {
     await user.click(screen.getByRole('button', { name: /^resolve$/i }));
 
     await waitFor(() => expect(onActionSuccess).toHaveBeenCalledTimes(1));
+    expect(adminApi.claimReport).toHaveBeenCalledWith(mockReport.id);
+    expect(adminApi.resolveReport).toHaveBeenCalledWith(
+      mockReport.id,
+      undefined,
+      '5c46b470-d8bd-498f-ab64-7e918ecb6068',
+    );
     expect(mockToast.success).toHaveBeenCalledWith('Report resolved.', undefined);
   });
 
@@ -268,6 +292,12 @@ describe('ReportDetail — dismiss flow', () => {
     await user.click(screen.getByRole('button', { name: /^dismiss$/i }));
 
     await waitFor(() => expect(onActionSuccess).toHaveBeenCalledTimes(1));
+    expect(adminApi.claimReport).toHaveBeenCalledWith(mockReport.id);
+    expect(adminApi.dismissReport).toHaveBeenCalledWith(
+      mockReport.id,
+      undefined,
+      '5c46b470-d8bd-498f-ab64-7e918ecb6068',
+    );
     expect(mockToast.success).toHaveBeenCalledWith('Report dismissed.', undefined);
   });
 
@@ -312,4 +342,32 @@ describe('ReportDetail — dialog cancel', () => {
     expect(screen.queryByText('Resolve report?')).not.toBeInTheDocument();
     expect(adminApi.resolveReport).not.toHaveBeenCalled();
   });
+});
+
+describe('ReportDetail — moderation actions', () => {
+  it('keeps finalization actions available while a report is under review', () => {
+    renderDetail({ report: { ...mockReport, status: 'reviewing' } });
+
+    expect(screen.getByRole('button', { name: /resolve report/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /dismiss report/i })).toBeInTheDocument();
+  });
+
+  it('requires step-up proof before hiding and invalidates affected views', async () => {
+    (adminApi.hideConfession as jest.Mock).mockResolvedValue({});
+    const user = userEvent.setup();
+    const { onBack } = renderDetail();
+
+    await user.click(screen.getByRole('button', { name: /hide confession/i }));
+    await user.click(screen.getByRole('button', { name: /^hide$/i }));
+
+    await waitFor(() => {
+      expect(adminApi.hideConfession).toHaveBeenCalledWith(
+        'confession-1',
+        'Hidden via report resolution',
+        'step-up-token',
+      );
+      expect(onBack).toHaveBeenCalled();
+    });
+  });
+
 });

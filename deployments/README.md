@@ -14,6 +14,9 @@ and network deployments.
   `deployments/testnet.json` or `deployments/public.json`.
 - `sample.redacted.json` is an example only. It documents the expected shape
   without real contract IDs or deployer information.
+- `rollback-evidence/<network>.json` is the rollback evidence archive for
+  application and schema rollback drills. See
+  [Rollback Evidence Archive](#rollback-evidence-archive).
 
 ## Naming Convention
 
@@ -28,49 +31,173 @@ team uses `public` as the Stellar CLI alias for mainnet, commit
 `deployments/public.json`. If the team explicitly configures a `mainnet` alias,
 commit `deployments/mainnet.json` and mention the alias in the release notes.
 
-## Manifest Verification
+## Signed Contract Release Manifest
 
-Deployment manifests are cryptographically verifiable. Each manifest records
-the exact network and build it was produced from, the checksums of every
-referenced artifact, and the provenance of the signer that produced it. A
-manifest whose artifact checksum does not match the on-disk artifact, or whose
-network/environment metadata is incompatible with the consumer, must be
-rejected.
+`contract-release-manifest-<network>-<revision>.json` binds each release's
+WASM SHA-256, ABI SHA-256 and version, full source revision, and network alias,
+network id, environment, and Stellar passphrase. New manifests use schema
+version 2: they include an operator approval record signed with a separate
+Ed25519 key as well as the release signature. The approval includes the
+approver ID and public-key fingerprint, UTC approval time, source revision,
+network metadata, and the SHA-256 digests of each contract's WASM and ABI.
+Both signatures cover canonical JSON (object keys sorted recursively, UTF-8
+encoded, no added whitespace) with that record's `signature` field excluded.
+Trusted public keys are configured independently; public keys in a manifest
+are never trusted by themselves.
 
-### Required Fields
+The deploy command creates and verifies this manifest after artifact checks
+and before invoking Stellar. A missing release or approval key, incomplete or
+untrusted approval, signature failure, source/network mismatch, ABI-version
+mismatch, unsafe or missing artifact path, or artifact digest mismatch aborts
+deployment. Schema-version-1 signed manifests remain readable. The manifest
+is immutable for a given network and source revision; rerunning the same
+operation reuses an existing manifest only after verifying it again.
+After a successful deployment, `<network>.json` records the release-manifest
+path, digest, and source revision so deployment metadata remains linked to the
+signed candidate.
 
-Every `deployments/<network>.json` manifest must include:
+Configure `XCONFESS_RELEASE_SIGNING_KEY` (Ed25519 private-key PEM) only in the
+release operator's secret store, and configure its matching
+`XCONFESS_RELEASE_TRUSTED_PUBLIC_KEY` (public-key PEM) in the verifier
+environment. Also configure `XCONFESS_DEPLOYMENT_APPROVAL_KEY` (the separate
+operator Ed25519 private-key PEM), `XCONFESS_DEPLOYMENT_APPROVER_PUBLIC_KEY`
+(its trusted public-key PEM), and `XCONFESS_DEPLOYMENT_APPROVER_ID` (a
+reviewable operator identifier). Never commit private keys. Rotate each
+trusted public key before signing with its replacement. Standard `testnet`,
+`futurenet`, `mainnet`, `public`, and `pubnet` aliases have network metadata
+defaults. Custom aliases additionally require
+`XCONFESS_NETWORK_ID`, `XCONFESS_RELEASE_ENVIRONMENT`, and
+`XCONFESS_NETWORK_PASSPHRASE`.
 
-- `network`: the Stellar network id (`testnet`, `mainnet`, or `futurenet`).
-- `environment`: the deployment environment (`development`, `staging`, or
-  `production`).
-- `contracts`: a map of contract name to `{ contract_id, wasm_sha256,
-  abi_sha256 }`. `wasm_sha256` and `abi_sha256` are lowercase hex SHA-256
-  digests of the deployed WASM and ABI artifacts.
-- `signer`: `{ public_key, signature, signed_at }` describing the deployer that
-  produced the manifest. `signature` is the deployer's signature over the
-  canonical manifest payload (all fields except `signer.signature`).
-
-### Verification
-
-Run the verification routine before consuming a manifest:
+To verify a generated release again:
 
 ```bash
-npm run contracts:verify-manifest -- --manifest deployments/testnet.json
+node scripts/contract-release-manifest.js verify \
+  --network testnet \
+  --manifest deployments/contract-release-manifest-testnet-<full-revision>.json
 ```
 
-Verification fails when:
+Verification checks the trusted signature and re-hashes the local WASM and
+ABI artifacts. Consumers at the release boundary must reject failed
+verification; they must not fall back to unsigned contract IDs.
 
-- a referenced artifact's SHA-256 does not match the manifest checksum
-  (tampered artifact)
-- the manifest `network`/`environment` is incompatible with the consumer's
-  expected network/environment
-- `signer` provenance is missing, malformed, or the signature does not verify
-  against the canonical manifest payload
+### Testnet receipt interoperability
 
-Consumers (backend services, frontend builds, CI preflight) must reject any
-manifest that fails verification rather than falling back to unverified
-contract IDs.
+The manually dispatched
+[`Testnet Anchor Receipt Interoperability`](../.github/workflows/testnet-anchor-receipt.yml)
+workflow is read-only and accepts only `https://soroban-testnet.stellar.org`.
+It verifies the schema, network, contract, Merkle proof, receipt digest, and
+transaction ledger from
+[`testnet-anchor-receipt.json`](./fixtures/testnet-anchor-receipt.json).
+The fixture starts disabled until a successful maintained testnet transaction
+and its matching receipt have been recorded there; an unconfigured fixture is
+reported as skipped rather than treated as success. Network failures also
+skip safely. Never populate the fixture with a mainnet transaction.
+
+### Committed metadata gate
+
+Run the repository-wide manifest gate before merging deployment or ABI changes:
+
+```bash
+npm run contracts:validate-manifests
+```
+
+The gate validates all committed ABI/WASM manifests, deployment records, and
+fixture snapshots. It fails when:
+
+- networks or network passphrases disagree across metadata;
+- a contract set, contract ID, version, WASM digest, or ABI digest drifts;
+- a deployed or snapshotted contract ID is not a valid Stellar contract ID;
+- a deployment record is missing `network`, `environment`, `target`,
+  `generated_at_utc`, or required contract fields; or
+- a recorded ABI digest does not match the committed ABI artifact.
+
+This validation is a release gate, not a runtime fallback. Invalid or missing
+metadata must be corrected and retried; consumers must not silently substitute
+an unverified contract ID.
+
+## Rollback Evidence Archive
+
+Rollback drills for both application deploys and schema migrations must leave
+an auditable record at the owning release boundary. Evidence is written to
+`deployments/rollback-evidence/<network>.json` and is consumed by the release
+compatibility check (`npm run check:release-compatibility`) and the artifact
+secret scan (`npm run secret-scan:artifacts`).
+
+### Record Shape
+
+Each archive file is a JSON object:
+
+```json
+{
+  "network": "testnet",
+  "environment": "staging",
+  "retention_days": 90,
+  "drills": [
+    {
+      "id": "app-rollback-2024-06-01",
+      "kind": "application",
+      "started_at": "2024-06-01T10:00:00Z",
+      "duration_seconds": 420,
+      "inputs": { "from_version": "1.4.2", "to_version": "1.4.1" },
+      "decision_points": [
+        { "at": "2024-06-01T10:02:00Z", "decision": "proceed", "reason": "health checks green" }
+      ],
+      "outcome": "success",
+      "notes": "rolled back to previous release"
+    },
+    {
+      "id": "schema-rollback-2024-06-02",
+      "kind": "schema",
+      "started_at": "2024-06-02T09:00:00Z",
+      "duration_seconds": 610,
+      "inputs": { "migration": "20240602_add_index", "direction": "down" },
+      "decision_points": [
+        { "at": "2024-06-02T09:05:00Z", "decision": "abort", "reason": "lock contention" }
+      ],
+      "outcome": "failed",
+      "retry_of": "schema-rollback-2024-06-01",
+      "notes": "retried after clearing locks"
+    }
+  ]
+}
+```
+
+### Sanitization
+
+Drill inputs and decision points must be sanitized before archiving. Do not
+store raw secrets, tokens, connection strings, or unsanitized request/response
+payloads. Only record the fields needed to reconstruct the decision trail
+(versions, migration names, direction, timestamps, and short reasons). The
+`secret-scan:artifacts` check fails the release if a committed evidence file
+contains credential-shaped values.
+
+### Retention
+
+`retention_days` is required and must be a positive integer. Evidence older
+than `retention_days` (measured from `started_at`) is pruned by the release
+compatibility check; archives that exceed retention without pruning fail
+`check:release-compatibility`. Production archives must use a retention of at
+least 90 days.
+
+### Access Controls
+
+- Writing evidence requires the release/deploy role; the archive is not
+  writable by application runtime credentials.
+- Reading evidence is limited to release engineers and on-call responders.
+- Evidence files are committed only for shared environments; local drill
+  records stay out of the repository.
+
+### Success, Validation, and Failure Semantics
+
+- **Success**: a drill record with `outcome: "success"` and at least one
+  decision point is accepted and retained.
+- **Validation**: records missing `id`, `kind` (`application` or `schema`),
+  `started_at`, `duration_seconds`, `outcome`, or `retention_days` are
+  rejected by `check:release-compatibility`.
+- **Failure/retry**: a drill with `outcome: "failed"` must include a `retry_of`
+  reference to the prior attempt (or `null` for the first attempt) so retries
+  are traceable. Failed drills are retained like successful ones.
 
 ## What To Commit
 
@@ -79,6 +206,8 @@ Commit:
 - reviewed `deployments/<network>.json` files for shared environments
 - `deployments/contract-wasm-manifest.json` when publishing a release artifact
   snapshot for review
+- sanitized `deployments/rollback-evidence/<network>.json` archives for shared
+  environments
 - documentation examples such as `sample.redacted.json`
 
 Do not commit:
@@ -87,6 +216,7 @@ Do not commit:
 - one-off local deployment records from personal experiments
 - generated build directories such as `xconfess-contracts/target/`
 - unreviewed metadata where hash changes cannot be traced to source changes
+- unsanitized rollback evidence containing secrets or raw payloads
 
 Before committing a deployment file, verify the hashes with the checksum
 workflow in `docs/contract-release-and-upgrade-runbook.md`.
