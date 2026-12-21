@@ -7,8 +7,9 @@
   GoneException,
   Logger,
 } from "@nestjs/common";
+import { randomUUID } from "crypto";
 import { InjectRepository } from "@nestjs/typeorm";
-import { EntityManager, In, Repository } from "typeorm";
+import { EntityManager, Repository } from "typeorm";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { Report, ReportStatus, ReportType } from "../entities/report.entity";
 import { AnonymousConfession } from "../../confession/entities/confession.entity";
@@ -47,6 +48,7 @@ export interface BulkResolveOutcome {
   id: string;
   outcome: "resolved" | "skipped" | "not_found";
   previousStatus?: ReportStatus;
+  skipReason?: "not_pending" | "claim_not_owned" | "claim_expired";
 }
 
 export interface BulkResolveResult {
@@ -59,6 +61,9 @@ export interface BulkResolveResult {
 
 type UserSortField = "createdAt" | "username" | "role" | "status";
 type SortOrder = "ASC" | "DESC";
+
+export const REPORT_CLAIM_LEASE_MS = 5 * 60 * 1000;
+export const REPORT_CLAIM_MAX_DURATION_MS = 15 * 60 * 1000;
 
 @Injectable()
 export class AdminService {
@@ -206,6 +211,145 @@ export class AdminService {
   }
 
   // Reports
+  private async lockReportForClaim(
+    manager: EntityManager,
+    id: string,
+  ): Promise<Report | null> {
+    return manager
+      .getRepository(Report)
+      .createQueryBuilder("report")
+      .addSelect("report.claimToken")
+      .where("report.id = :id", { id })
+      .setLock("pessimistic_write")
+      .getOne();
+  }
+
+  private assertOwnedActiveClaim(
+    report: Report,
+    adminId: number,
+    claimToken: string | undefined,
+    now: Date,
+  ): void {
+    if (
+      report.claimedBy !== adminId ||
+      !claimToken ||
+      report.claimToken !== claimToken
+    ) {
+      throw new ForbiddenException("Report claim is not owned by this reviewer");
+    }
+
+    if (!report.claimExpiresAt || report.claimExpiresAt <= now) {
+      throw new GoneException("Report claim has expired");
+    }
+  }
+
+  private clearReportClaim(report: Report): void {
+    report.claimedBy = null;
+    report.claimStartedAt = null;
+    report.claimExpiresAt = null;
+    report.claimToken = null;
+  }
+
+  async claimReport(
+    id: string,
+    adminId: number,
+  ): Promise<{ reportId: string; claimToken: string; expiresAt: Date }> {
+    return this.runInModerationTransaction(async (manager) => {
+      const report = await this.lockReportForClaim(manager, id);
+      if (!report) {
+        throw new NotFoundException("Report not found");
+      }
+      if (
+        report.status !== ReportStatus.PENDING &&
+        report.status !== ReportStatus.REVIEWING
+      ) {
+        throw new ConflictException("Report is no longer available for review");
+      }
+
+      const now = new Date();
+      if (report.claimExpiresAt && report.claimExpiresAt > now) {
+        if (report.claimedBy !== adminId || !report.claimToken) {
+          throw new ConflictException("Report is already claimed");
+        }
+        return {
+          reportId: report.id,
+          claimToken: report.claimToken,
+          expiresAt: report.claimExpiresAt,
+        };
+      }
+
+      const claimToken = randomUUID();
+      report.claimedBy = adminId;
+      report.claimStartedAt = now;
+      report.claimExpiresAt = new Date(now.getTime() + REPORT_CLAIM_LEASE_MS);
+      report.claimToken = claimToken;
+      await manager.getRepository(Report).save(report);
+
+      return {
+        reportId: report.id,
+        claimToken,
+        expiresAt: report.claimExpiresAt,
+      };
+    });
+  }
+
+  async renewReportClaim(
+    id: string,
+    adminId: number,
+    claimToken: string,
+  ): Promise<{ reportId: string; expiresAt: Date }> {
+    return this.runInModerationTransaction(async (manager) => {
+      const report = await this.lockReportForClaim(manager, id);
+      if (!report) {
+        throw new NotFoundException("Report not found");
+      }
+
+      const now = new Date();
+      this.assertOwnedActiveClaim(report, adminId, claimToken, now);
+      if (!report.claimStartedAt) {
+        throw new ConflictException("Report claim is invalid");
+      }
+
+      const maximumExpiry = new Date(
+        report.claimStartedAt.getTime() + REPORT_CLAIM_MAX_DURATION_MS,
+      );
+      const expiresAt = new Date(
+        Math.min(now.getTime() + REPORT_CLAIM_LEASE_MS, maximumExpiry.getTime()),
+      );
+      if (expiresAt <= now) {
+        throw new GoneException("Report claim has reached its renewal limit");
+      }
+
+      report.claimExpiresAt = expiresAt;
+      await manager.getRepository(Report).save(report);
+      return { reportId: report.id, expiresAt };
+    });
+  }
+
+  async releaseReportClaim(
+    id: string,
+    adminId: number,
+    claimToken: string,
+  ): Promise<{ reportId: string; released: true }> {
+    return this.runInModerationTransaction(async (manager) => {
+      const report = await this.lockReportForClaim(manager, id);
+      if (!report) {
+        throw new NotFoundException("Report not found");
+      }
+      if (
+        report.claimedBy !== adminId ||
+        !report.claimToken ||
+        report.claimToken !== claimToken
+      ) {
+        throw new ForbiddenException("Report claim is not owned by this reviewer");
+      }
+
+      this.clearReportClaim(report);
+      await manager.getRepository(Report).save(report);
+      return { reportId: report.id, released: true };
+    });
+  }
+
   async getReports(
     status?: ReportStatus,
     type?: ReportType,
@@ -275,6 +419,7 @@ export class AdminService {
     resolutionNotes: string | null,
     templateId?: number | null,
     request?: Request,
+    claimToken?: string,
   ): Promise<Report> {
     const templateUsed = templateId
       ? await this.moderationTemplateService
@@ -284,12 +429,13 @@ export class AdminService {
 
     const saved = await this.runInModerationTransaction(async (manager) => {
       const reportRepo = manager.getRepository(Report);
-      const report = await reportRepo.findOne({ where: { id } });
+      const report = await this.lockReportForClaim(manager, id);
 
       if (!report) {
         throw new NotFoundException("Report not found");
       }
 
+      this.assertOwnedActiveClaim(report, adminId, claimToken, new Date());
       if (report.status === ReportStatus.RESOLVED) {
         throw new BadRequestException("Report already resolved");
       }
@@ -299,6 +445,7 @@ export class AdminService {
       report.resolvedAt = new Date();
       report.resolutionNotes = resolutionNotes;
       report.templateId = templateId ?? null;
+      this.clearReportClaim(report);
 
       const updated = await reportRepo.save(report);
 
@@ -331,15 +478,17 @@ export class AdminService {
     adminId: number,
     notes: string | null,
     request?: Request,
+    claimToken?: string,
   ): Promise<Report> {
     const saved = await this.runInModerationTransaction(async (manager) => {
       const reportRepo = manager.getRepository(Report);
-      const report = await reportRepo.findOne({ where: { id } });
+      const report = await this.lockReportForClaim(manager, id);
 
       if (!report) {
         throw new NotFoundException("Report not found");
       }
 
+      this.assertOwnedActiveClaim(report, adminId, claimToken, new Date());
       if (report.status === ReportStatus.DISMISSED) {
         throw new BadRequestException("Report already dismissed");
       }
@@ -348,6 +497,7 @@ export class AdminService {
       report.resolvedBy = adminId;
       report.resolvedAt = new Date();
       report.resolutionNotes = notes;
+      this.clearReportClaim(report);
 
       const updated = await reportRepo.save(report);
 
@@ -375,14 +525,25 @@ export class AdminService {
     adminId: number,
     notes: string | null,
     request?: Request,
+    claimProofs: Array<{ reportId: string; claimToken: string }> = [],
   ): Promise<BulkResolveResult> {
+    const claimTokens = new Map(
+      claimProofs.map(({ reportId, claimToken }) => [reportId, claimToken]),
+    );
     const result = await this.runInModerationTransaction(async (manager) => {
       const reportRepo = manager.getRepository(Report);
 
-      // Fetch all requested reports in one query (any status)
-      const found = await reportRepo.find({
-        where: { id: In(ids) },
-      });
+      // Acquire locks in stable ID order to serialize claims and decisions.
+      const found =
+        ids.length === 0
+          ? []
+          : await reportRepo
+              .createQueryBuilder("report")
+              .addSelect("report.claimToken")
+              .where("report.id IN (:...ids)", { ids: [...new Set(ids)] })
+              .orderBy("report.id", "ASC")
+              .setLock("pessimistic_write")
+              .getMany();
 
       const foundById = new Map(found.map((r) => [r.id, r]));
 
@@ -403,6 +564,31 @@ export class AdminService {
             id,
             outcome: "skipped",
             previousStatus: report.status,
+            skipReason: "not_pending",
+          });
+          continue;
+        }
+
+        const now = new Date();
+        if (
+          report.claimedBy !== adminId ||
+          !claimTokens.has(id) ||
+          report.claimToken !== claimTokens.get(id)
+        ) {
+          outcomes.push({
+            id,
+            outcome: "skipped",
+            previousStatus: report.status,
+            skipReason: "claim_not_owned",
+          });
+          continue;
+        }
+        if (!report.claimExpiresAt || report.claimExpiresAt <= now) {
+          outcomes.push({
+            id,
+            outcome: "skipped",
+            previousStatus: report.status,
+            skipReason: "claim_expired",
           });
           continue;
         }
@@ -412,6 +598,7 @@ export class AdminService {
         report.resolvedBy = adminId;
         report.resolvedAt = now;
         report.resolutionNotes = notes;
+        this.clearReportClaim(report);
         toSave.push(report);
         outcomes.push({ id, outcome: "resolved", previousStatus: before });
       }
