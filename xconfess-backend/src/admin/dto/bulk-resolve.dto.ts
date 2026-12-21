@@ -1,5 +1,6 @@
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsOptional,
   IsString,
@@ -32,6 +33,23 @@ export class BulkResolveDto {
   @ValidateNested({ each: true })
   @Type(() => BulkReportClaimDto)
   claims: BulkReportClaimDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  notes?: string;
+}
+
+/**
+ * Issue #184 – preview phase for bulk-resolve.
+ * Returns a previewId that callers must present to the commit endpoint.
+ */
+export class BulkResolvePreviewDto {
+  @IsArray()
+  @ArrayMinSize(1, { message: 'At least one report ID is required' })
+  @ArrayMaxSize(100, { message: 'Maximum 100 report IDs allowed per request' })
+  @IsUUID('4', { each: true })
+  reportIds: string[];
 
   @IsOptional()
   @IsString()
